@@ -28,5 +28,5 @@ This repository contains the reproducible pipeline used in **“Untargeted plasm
 ## Notes
 
 * We use `targets` for orchestration and `crew` for parallelism.
-* Harrell’s C-index and CRPS are evaluated on 100 stratified splits; model comparisons use patient-level within-split sign-flip permutation tests (5000 permutations).
+* Harrell’s C-index and CRPS are evaluated on 100 stratified splits; model comparisons use patient-level within-split sign-flip permutation tests.
 * See the manuscript’s Supplementary Methods for full statistical detail.

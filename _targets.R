@@ -1,42 +1,36 @@
-# Load required packages
 library(targets)
 library(tarchetypes)
 library(crew)
 library(here)
 
-# Define global parameters
+# global params
 n_splits <- 100
 n_permutations <- 5000
 n_workers_heavy <- 8
 
-# Set target options:
+# target options
 tar_option_set(
-  # Load all packages
   packages = unique(renv::dependencies()$Package),
-  # Use project renv
   library = renv::paths$library(),
-  # Parallel backend with different worker pools
   controller = crew::crew_controller_group(
-    # default
     crew::crew_controller_local(name = "default", workers = 1, seconds_idle = 15),
-    # heavy computation workers
     crew::crew_controller_local(name = "heavy_crew", workers = n_workers_heavy, seconds_idle = 15)
   )
 )
 
-# Run R scripts in R/
+# Run scripts in R/
 tar_source()
 
-# Define pipeline
+# pipeline definition
 list(
-  # Raw data files
+  # raw data
   tar_target(samples_file, here("data", "raw", "samples.txt"), format = "file"),
   tar_target(protein_groups_file, here("data", "raw", "protein_groups.csv"), format = "file"),
   tar_target(protein_metadata_file, here("data", "raw", "protein_groups_metadata.csv"), format = "file"),
   tar_target(ktr_file, here("data", "raw", "2024-014.sav"), format = "file"),
   tar_target(string_mapping_file, here("data","raw","STRING_mapping.csv"), format = "file"),
   
-  # Preprocessing
+  # preprocessing
   tar_target(processed_data_list, process_raw_data(samples_file = samples_file, 
                                                    protein_groups_file = protein_groups_file,
                                                    protein_metadata_file = protein_metadata_file,
@@ -47,7 +41,7 @@ list(
                                               clinical_data = processed_data_list$clinical_data_processed,
                                               proteins_metadata = processed_data_list$proteins_metadata)),
   
-  # Feature selection
+  # feature selection
   tar_target(
     boruta_analysis_results,
     feature_selection(
@@ -56,11 +50,10 @@ list(
       n_splits = n_splits,
       workers = n_workers_heavy
     ),
-    # heavy workers
     resources = tar_resources(crew = tar_resources_crew(controller = "heavy_crew"))
   ),
   
-  # Survival
+  # survival
   tar_target(
     survival_model_results,
     train_survival_models(
@@ -74,7 +67,7 @@ list(
     resources = tar_resources(crew = tar_resources_crew(controller = "heavy_crew"))
   ),
   
-  # Bootstrapped CIs
+  # bootstrapped CIs
   tar_target(
     ci_table_file,
     {
@@ -91,7 +84,7 @@ list(
     format = "file"
   ),
 
-  # Permutation test
+  # permutation test
   tar_target(
     permutation_results,
     run_permutations(
@@ -104,11 +97,10 @@ list(
     )
   ),
   
-  # final outputs
+  # outputs
   tar_target(
     output_directories,
     {
-      # Output dirs
       dirs <- c(
         here::here("results", "tables", "differential_expression"),
         here::here("results", "plots", "differential_expression"),
@@ -125,7 +117,7 @@ list(
     format = "file"
   ),
   
-  # All outputs depend on dir creation
+  # dependence on dir
   tar_map(
     values = tibble::tibble(
       name = c("creat", "creat_prot", "cys", "cys_prot")

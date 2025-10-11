@@ -1,100 +1,83 @@
 process_raw_data <- function(samples_file, protein_groups_file, protein_metadata_file, ktr_file) {
-    # Load and preprocess sample metadata
+    # samples
     samples_d <- read.csv(samples_file, sep = "\t", stringsAsFactors = FALSE)
-
-    # Remove LTx samples
     samples_d <- samples_d[is.na(samples_d$LTXnr), ]
-
-    # Remove potential outliers and select relevant columns
     samples_d <- samples_d[samples_d$potential_outlier == FALSE, 
                         c('labeling', 'label', 'runOrder', 'batch')]
-
     rownames(samples_d) <- samples_d$runOrder
 
-    # Load and clean protein data
+    # proteins
     proteins <- read.csv(protein_groups_file, stringsAsFactors = FALSE)
-
-    # Assign first column as rownames and remove it
     protein_ids <- proteins[, 1]
     proteins <- proteins[, -1]
     rownames(proteins) <- protein_ids
 
-    # Clean column names
+    # clean
     colnames(proteins) <- as.numeric(gsub("X21mdv080.b[123].", "", colnames(proteins)))
 
-    # Retain only columns matching sample run orders
+    # overlapping samples
     valid_samples <- colnames(proteins) %in% samples_d$runOrder
     proteins <- proteins[, valid_samples, drop = FALSE]
 
-    # Load and clean metadata
+    # metadata
     proteins_metadata <- read.csv(protein_metadata_file, stringsAsFactors = FALSE)
     proteins_metadata$protein_group_id <- trimws(proteins_metadata$protein_group_id)
     proteins_metadata$hgnc_symbol <- sub("\\_.*", "", proteins_metadata$consensus_protein_description)
     rownames(proteins_metadata) <- proteins_metadata$protein_group_id
 
-    # Create protein data object
-    proteins <- t(proteins) # transpose so we have samples, features
+    # data object
+    proteins <- t(proteins)
     proteins <- proteins[match(samples_d$runOrder, rownames(proteins)),]
     colnames(proteins) <- proteins_metadata$hgnc_symbol
     colnames(proteins) <- make.names(colnames(proteins), unique = TRUE)
     proteins_obj <- list(proteins = proteins)
 
-    # Transform
+    # transform
     proteins_log <- log2(proteins + 1)
-
-    # Remove features with zero median
     medians <- Biobase::rowMedians(as.matrix(t(proteins_log)))
     proteins_log <- proteins_log[, medians != 0, drop = FALSE]
-
-    # Replace zero with NA
     proteins_log[proteins_log == 0] <- NA
 
-    # Select only proteins with < 25% missing values
+    # <25% missings
     valid_proteins <- colMeans(is.na(proteins_log)) < 0.25
     proteins_log <- proteins_log[, valid_proteins, drop = FALSE]
 
-    # Quantile normalization
+    # normalize
     proteins_quant_norm <- as.data.frame(t(preprocessCore::normalize.quantiles(as.matrix(t(proteins_log)))))
     rownames(proteins_quant_norm) <- rownames(proteins_log)
     colnames(proteins_quant_norm) <- colnames(proteins_log)
 
-    # Update protein object
     proteins_obj$proteins_log_transform <- proteins_log
     proteins_obj$proteins_quant_norm <- proteins_quant_norm
 
-    # Load and preprocess clinical data
+    # clinical data
     ktr_d <- haven::read_sav(ktr_file)
 
-    # Extract sample numbers from labeling and reformat
+    # extract sample
     sample_data_num <- sapply(strsplit(samples_d$labeling, '_'), '[', 2)
     sample_data_suffix <- sapply(strsplit(samples_d$labeling, '_'), '[', 3)
     sample_data_suffix <- ifelse(sample_data_suffix == 'nwe', 'NWE', 'OUD')
     sample_data_num <- paste(sample_data_suffix, sample_data_num)
-
-    # Extract biobank numbers from clinical data
     ktr_d_num <- sapply(strsplit(ktr_d$code_biobank, '-'), '[', 3)
-
-    # Match and reorder clinical data to align with samples
     matching_idx <- match(sample_data_num, ktr_d_num)
     ktr_d <- ktr_d[matching_idx, ]
 
-    # Extract variables of interest
+    # extract variables of interest
     sex <- ktr_d$geslacht
     age <- ktr_d$alg_lft
     bmi <- ktr_d$bmi
     visit_date <- as.Date(ktr_d$algdat)
     tx_date <- as.Date(ktr_d$tpregdat)
 
-    # Time-to-event and status processing
+    # TTE and status
     death_censored_date <- ktr_d$FAGRA1
     death_censored_date[is.na(death_censored_date)] <- ktr_d$DAT_LAST[is.na(death_censored_date)]
     death_censored_date <- as.Date(death_censored_date)
-
     time_to_event_days <- as.numeric(death_censored_date - visit_date)
     status <- ktr_d$event_gf
     time_to_visit_days <- as.numeric(visit_date - tx_date)
 
-    # Calculate kidney function markers
+    # egfr
     cysc <- as.numeric(ktr_d$cyst_c_blo)
     creat <- as.numeric(ktr_d$krea_blo)
 
@@ -105,7 +88,6 @@ process_raw_data <- function(samples_file, protein_groups_file, protein_metadata
     cysc = cysc
     )
 
-    # egfr calculations
     egfr_creat <- apply(egfr_d, 1, function(row) 
     eGFR_creatinine(
         creatinine = as.numeric(row['creat']), 
@@ -120,7 +102,7 @@ process_raw_data <- function(samples_file, protein_groups_file, protein_metadata
         sex = row['sex']
     ))
 
-    # Extract medications
+    # meds
     # IMMUUNSUPPRESSIVA
     immunosuppressives <- c("tacrolimus", "advagraf", "prograft", "envarsus", 
                             "ciclosporine", "NEORAL", "MMF", "mycofenolzuur", 
@@ -286,30 +268,24 @@ process_raw_data <- function(samples_file, protein_groups_file, protein_metadata
     )
 
 
-    # Create an empty dataframe with the same number of rows as KTR_D
     meds_df <- as.data.frame(matrix(0, nrow = nrow(ktr_d), ncol = length(group_names)))
     colnames(meds_df) <- group_names
-
-    # Convert medication text field to lowercase
     medications_lower <- tolower(ktr_d$opm_medicatie)
     medications_lower[is.na(medications_lower)] <- "" 
-
     for (group in group_names) {
-    meds <- get(group)  # Directly get the vector of medication names
-    meds_lower <- tolower(meds)  # Convert medication list to lowercase for case-insensitive matching
+    meds <- get(group)
+    meds_lower <- tolower(meds)
     
     meds_df[[group]] <- as.integer(sapply(medications_lower, function(med_list) any(grepl(paste(meds_lower, collapse = "|"), med_list))))
     }
 
-    # Extract total protein
+    # total protein
     total_protein <- as.numeric(ktr_d$total_protein)
-
-
-    # Get donor type
+    # donor type
     donor_type <- as.numeric(as.character(ktr_d$tddbddcd))
     donor_type <- factor(ifelse(donor_type == 0, "DCD", ifelse(donor_type == 1, "DBD", "Living")))
 
-    # Save processed data
+    # save processed
     clinical_data_processed <- data.frame(
         ID = as.character(ktr_d$dlnr),
         status = status,
@@ -328,7 +304,7 @@ process_raw_data <- function(samples_file, protein_groups_file, protein_metadata
         meds_df
     )
 
-    # Remove samples with negative time to event
+    # exclude neg TTE samples
     time_neg_idx <- which(clinical_data_processed$time_to_event_days < 0)
     if (length(time_neg_idx) > 0) {
         proteins_quant_norm <- proteins_quant_norm[-time_neg_idx, ]
@@ -346,13 +322,13 @@ process_raw_data <- function(samples_file, protein_groups_file, protein_metadata
 
 
 run_de_analysis <- function(proteins_data, proteins_metadata, clinical_data) {
-    # Transpose proteins_data for limma
+    # transpose for limma
     proteins_data <- as.data.frame(t(proteins_data))
 
-    # set row names to protein group ids
+    # set to protein group ids
     rownames(proteins_metadata) <- proteins_metadata$protein_group_id
 
-    # Extract relevant clinical vars
+    # clinical vars
     status <- clinical_data$status                 
     time_to_event_days <- clinical_data$time_to_event_days
     batch <- clinical_data$batch
@@ -365,7 +341,7 @@ run_de_analysis <- function(proteins_data, proteins_metadata, clinical_data) {
     egfr_cys <- clinical_data$eGFR_cys
 
 
-    # Impute cysC and proteinuria
+    # impute cysC and proteinuria
     impute_data <- clinical_data[, c("total_protein", "age", "bmi", "eGFR_creat", "eGFR_cys", 
                                     "batch", "sex", "time_to_visit_days")]
     impute_data <- data.frame(log_total_protein=log_total_protein,
@@ -374,7 +350,6 @@ run_de_analysis <- function(proteins_data, proteins_metadata, clinical_data) {
                             time_to_visit_days = time_to_visit_days)
     imputed <- mice::mice(impute_data, method = "pmm", m = 10, maxit = 10, seed = 123)
 
-    # Get all imputed datasets
     imputed_values <- mice::complete(imputed, "long")
     log_total_protein_imputed <- aggregate(imputed_values$log_total_protein, 
                                         by = list(imputed_values$.id), 
@@ -384,22 +359,21 @@ run_de_analysis <- function(proteins_data, proteins_metadata, clinical_data) {
                                 by = list(imputed_values$.id), 
                                 FUN = median)$x
 
-    # Define response variable
+    # limma objects
     variable <- factor(status, levels = c(0, 1), labels = c('Control', 'Graft_Failure'))
 
-    # Construct design matrices
     design_creat <- model.matrix(~ variable + batch + age + sex + bmi + time_to_visit_days + egfr_creat + 0)
     design_cys <- model.matrix(~ variable + batch + age + sex + bmi + time_to_visit_days + egfr_cys_imputed + 0)
     design_creat_prot <- model.matrix(~ variable + batch + age + sex + bmi + time_to_visit_days + egfr_creat + log_total_protein_imputed + 0)
     design_cys_prot <- model.matrix(~ variable + batch + age + sex + bmi + time_to_visit_days + egfr_cys_imputed + log_total_protein_imputed + 0)
 
-    # Run analysis
+    # run
     results_creat <- run_limma_analysis(proteins_data, design_creat, "creat")
     results_creat_prot <- run_limma_analysis(proteins_data, design_creat_prot, "creat_prot")
     results_cys <- run_limma_analysis(proteins_data, design_cys, "cys")
     results_cys_prot <- run_limma_analysis(proteins_data, design_cys_prot, "cys_prot")
 
-    # Update clinical data with imputed values
+    # update with imputed
     clinical_data_imputed <- clinical_data
     clinical_data_imputed$log_total_protein_imputed <- log_total_protein_imputed
     clinical_data_imputed$eGFR_cys_imputed <- egfr_cys_imputed
@@ -417,11 +391,11 @@ run_de_analysis <- function(proteins_data, proteins_metadata, clinical_data) {
 
 
 feature_selection <- function(proteins_data, clinical_data_imputed, n_splits, workers) {
-    # Extract time and event status
+
     time <- as.numeric(clinical_data_imputed$time_to_event_days)
     event_status <- clinical_data_imputed$status
 
-    # Run feature selection
+    # run fs
     boruta_results <- boruta_feature_selection(proteins_data = proteins_data,
                                                time_var = time,
                                                event_status = event_status,
@@ -429,7 +403,7 @@ feature_selection <- function(proteins_data, clinical_data_imputed, n_splits, wo
                                                seed = 42,
                                                workers = workers)
 
-    # Create signatures at different thresholds
+    # signatures at different thresholds
     selected_proteins_percentage <- boruta_results$feature_counts / (n_splits/100)
     protein_signatures <- list(
         all = names(selected_proteins_percentage),
@@ -438,7 +412,7 @@ feature_selection <- function(proteins_data, clinical_data_imputed, n_splits, wo
         threshold_80 = names(selected_proteins_percentage[selected_proteins_percentage > 80])
     )
 
-    # Create frequency plot
+    # frequency plot
     boruta_selected <- unlist(boruta_results$selected_features)
     boruta_selected <- boruta_selected[!(boruta_selected %in% c("time", "status"))]
     freq_df_boruta <- data.frame(protein = names(table(boruta_selected)), freq_selected = as.numeric(table(boruta_selected)))
@@ -447,8 +421,6 @@ feature_selection <- function(proteins_data, clinical_data_imputed, n_splits, wo
                                   title = "Boruta-Selected Proteins",
                                   n_bootstrap = n_splits,
                                   max_proteins = 40)
-
-
 
     return(
         list(
@@ -462,22 +434,20 @@ feature_selection <- function(proteins_data, clinical_data_imputed, n_splits, wo
 
 
 train_survival_models <- function(proteins_data, clinical_data_imputed, boruta_analysis_results, workers, run_sensitivity = FALSE, n_splits = 100) {
-    # Convert categoricals to factors
+
     clinical_data_imputed$sex <- factor(clinical_data_imputed$sex)
     clinical_data_imputed$batch <- factor(clinical_data_imputed$batch)
 
-    # Use Boruta-selected proteins
+    # boruta selections
     protein_signatures <- boruta_analysis_results$protein_signatures
     proteomic_signature_20 <- protein_signatures$threshold_20
 
-    # Extract raw boruta results
+    # boruta raw
     boruta_results <- boruta_analysis_results$boruta_raw_results
 
-    # Prepare clinical variables
+    # prepare for surv
     clinical_vars_creat <- c("age", "bmi", "sex", "eGFR_creat", "log_total_protein_imputed", "batch", "time_to_visit_days")
-    clinical_vars_cys <- c("age", "bmi", "sex", "eGFR_cys_imputed", "log_total_protein_imputed", "batch", "time_to_visit_days")
-
-    # Create df
+    # clinical_vars_cys <- c("age", "bmi", "sex", "eGFR_cys_imputed", "log_total_protein_imputed", "batch", "time_to_visit_days")
     master_data <- data.frame(
         time = as.numeric(clinical_data_imputed$time_to_event_days),
         status = clinical_data_imputed$status,
@@ -485,10 +455,10 @@ train_survival_models <- function(proteins_data, clinical_data_imputed, boruta_a
         clinical_data_imputed
     )
 
-    # Main model dataset
+    # main
     data_20_creat <- master_data[, names(master_data) %in% c(proteomic_signature_20, clinical_vars_creat, "time", "status")]
 
-    # Run main model
+    # run
     main_model_results <- run_rsf_models(
         data = data_20_creat,
         clinical_vars = clinical_vars_creat,
@@ -498,12 +468,12 @@ train_survival_models <- function(proteins_data, clinical_data_imputed, boruta_a
         workers = workers
     )
 
-    # Initialize
+    # init
     all_results <- list(
         main_model_creat_20 = main_model_results
     )
 
-    # Only create sensitivity analysis datasets if requested
+    # sensitivity if requested
     if (run_sensitivity) {
         proteomic_signature_50 <- protein_signatures$threshold_50
         proteomic_signature_80 <- protein_signatures$threshold_80
@@ -520,7 +490,6 @@ train_survival_models <- function(proteins_data, clinical_data_imputed, boruta_a
 
         sensitivity_results <- list()
         
-        # Creatinine-based models
         sensitivity_results$model_creat_50 <- run_rsf_models(
           data = data_50_creat,
           clinical_vars = clinical_vars_creat,
@@ -545,40 +514,7 @@ train_survival_models <- function(proteins_data, clinical_data_imputed, boruta_a
           seed = 1234123,
           workers = workers)
         
-        # Cystatin C-based models
-        sensitivity_results$model_cys_20 <- run_rsf_models(
-          data = data_20_cys,
-          clinical_vars = clinical_vars_cys,
-          proteomic_signature = proteomic_signature_20,
-          boruta_selection_results = boruta_results,
-          seed = 1234123,
-          workers = workers)
-        
-        sensitivity_results$model_cys_50 <- run_rsf_models(
-          data = data_50_cys,
-          clinical_vars = clinical_vars_cys,
-          proteomic_signature = proteomic_signature_50,
-          boruta_selection_results = boruta_results,
-          seed = 1234123,
-          workers = workers)
-        
-        sensitivity_results$model_cys_80 <- run_rsf_models(
-          data = data_80_cys,
-          clinical_vars = clinical_vars_cys,
-          proteomic_signature = proteomic_signature_80,
-          boruta_selection_results = boruta_results,
-          seed = 1234123,
-          workers = workers)
-        
-        sensitivity_results$model_cys_all <- run_rsf_models(
-          data = data_all_cys,
-          clinical_vars = clinical_vars_cys,
-          proteomic_signature = proteomic_signature_all,
-          boruta_selection_results = boruta_results,
-          seed = 1234123,
-          workers = workers)
-        
-        # Combine all results
+        # comb
         all_results$sensitivity_models <- sensitivity_results
     }
     return(all_results)
@@ -597,23 +533,22 @@ create_fs_frequency_plot <- function(main_model_results, n_splits) {
 }
 
 
-# Paired sign-flip permutation test
+# paired sign-flip permutation
 run_permutations <- function(survival_model_results, boruta_analysis_results, proteins_data, clinical_data, proteomic_signature, n_permutations) {
-    # Extract the list of fitted models
+    # models
     model_list <- lapply(survival_model_results, function(x) x$models)
 
-    # Extract the training indices from the boruta results
+    # train idx
     train_indices <- boruta_analysis_results$boruta_raw_results$train_indices
 
-    # Subset proteins to only the selected signature
+    # signature
     proteins_data <- proteins_data[, proteomic_signature, drop = FALSE]
 
-    # Prepare survival components
+    # surv objects
     time <- as.numeric(clinical_data$time_to_event_days)
     event_status <- clinical_data$status
     clinical_vars <- c("age", "bmi", "sex", "eGFR_creat", "log_total_protein_imputed", "batch", "time_to_visit_days")
 
-    # Create combined dataset
     master_data <- data.frame(
         time = time,
         status = event_status,
@@ -621,7 +556,7 @@ run_permutations <- function(survival_model_results, boruta_analysis_results, pr
         clinical_data[, clinical_vars]
     )
 
-    # Run permutation test
+    # run
     perm_results <- run_permutation_tests(
         model_list = model_list,
         data_mat = master_data,
@@ -637,7 +572,7 @@ run_permutations <- function(survival_model_results, boruta_analysis_results, pr
 }
 
 
-# Manuscript figures
+# manuscript figures
 generate_manuscript_figures <- function(
     de_results_list,
     boruta_analysis_results,
@@ -655,8 +590,7 @@ generate_manuscript_figures <- function(
     library(ggpubr);  library(limma);   library(survival)
     library(dplyr);   library(viridis); library(contsurvplot)
   })
-  
-  # guard against implicit plotting in non-interactive session
+
   if (!interactive()) {
     dummy_pdf <- file.path(tempdir(), "._dummy_graphics_device.pdf")
     grDevices::pdf(dummy_pdf)
@@ -687,7 +621,7 @@ generate_manuscript_figures <- function(
   ensure_dir_exists <- function(path) { dir.create(path, recursive = TRUE, showWarnings = FALSE); path }
   out_dir <- ensure_dir_exists(out_dir)
   
-  # STRING mapper
+  # string mapper
   strmap <- tryCatch(read.csv(string_mapping_file), error = function(e) NULL)
   relabel <- function(x){
     if (is.null(strmap)) return(x)
@@ -695,9 +629,7 @@ generate_manuscript_figures <- function(
     ifelse(is.na(idx), x, strmap$string_name[idx])
   }
   
-  # ------------ FIGURE 2: volcano + boruta frequency + forward selection frequency
-  
-  # Volcano from DE (creat_prot)
+  # FIGURE 2
   de_tab <- de_results_list$de_creat_prot
   de_tab$hgnc_symbol <- relabel(de_tab$hgnc_symbol)
   vol_p <- create_volcano_plot(
@@ -709,7 +641,6 @@ generate_manuscript_figures <- function(
             legend.position.inside = c(0.2, 0.2),
             legend.title = element_blank())
   
-  # Boruta frequency
   boruta_freq <- boruta_analysis_results$frequency_table
   boruta_freq$protein <- relabel(boruta_freq$protein)
   boruta_p <- plot_selection_frequency(
@@ -719,7 +650,6 @@ generate_manuscript_figures <- function(
     max_proteins = 40
   )
   
-  # Forward-selection frequency
   fsel_freq <- extract_selected_proteins(survival_model_results_main)
   fsel_freq$protein <- relabel(fsel_freq$protein)
   forward_p <- plot_selection_frequency(
@@ -741,8 +671,7 @@ generate_manuscript_figures <- function(
   ggsave(f_fig2, fig2, width = 14, height = 14, dpi = 600)
   
   
-  # ------------ FIGURE 3: forest + PCA + survival heatmaps
-  # Panel A: forest for significant DE (creat_prot)
+  # FIGURE 3
   de_sig <- de_tab[de_tab$significance != "Not Significant", ]
   if (!all(c("CI.L","CI.R") %in% names(de_sig))) {
     stop("CI.L / CI.R not found in DE table. Ensure run_limma_analysis(confint=TRUE).")
@@ -762,13 +691,9 @@ generate_manuscript_figures <- function(
     scale_color_manual(values = c("Upregulated" = "#D62728", "Downregulated" = "#1F77B4")) +
     theme(legend.position = "none", axis.title.x = element_text(face = "bold"))
   
-  
-  
-  # PCA (batch/covariate adjusted, with % variance & 95% ellipse)
   sig20 <- intersect(boruta_analysis_results$protein_signatures$threshold_20, colnames(proteins_data))
   X <- proteins_data[, sig20, drop = FALSE]
   
-  # impute
   if (anyNA(X)) {
     imp <- mice::mice(as.data.frame(X), m = 10, method = "pmm", maxit = 5, printFlag = FALSE)
     comps <- mice::complete(imp, "all")
@@ -777,7 +702,7 @@ generate_manuscript_figures <- function(
     X <- apply(arr, c(1, 2), stats::median)
     X <- as.matrix(X)
   }
-  # drop zero-variance features
+
   if (ncol(X) > 0) {
     keep <- apply(X, 2, function(v) stats::sd(v, na.rm = TRUE) > 0)
     X <- X[, keep, drop = FALSE]
@@ -811,7 +736,6 @@ generate_manuscript_figures <- function(
     ) +
     theme(legend.position = "right")
   
-  # grab PCA legend for side column & strip from panel
   .get_plot_component <- function(p, name_pattern = "guide-box"){
     g <- ggplotGrob(p); ids <- grep(name_pattern, vapply(g$grobs, function(z) z$name %||% "", character(1)))
     if (length(ids)) g$grobs[[ids[1]]] else NULL
@@ -861,15 +785,13 @@ generate_manuscript_figures <- function(
   if (!length(unadj_plots) || !length(adj_plots)) {
     stop("Heatmap panels could not be generated (missing proteins or model failure).")
   }
-  
-  # one heatmap legend for the side column
+
   shared_heatmap_legend <- .get_plot_component(unadj_plots[[1]], "guide-box")
-  
-  # strip legends, set x in years and replicate y-limits per panel
+
   plots_for_grid <- lapply(c(unadj_plots, adj_plots), function(p){
     d <- p$data
     yr <- range(d$cont, na.rm = TRUE)
-    if (any(!is.finite(yr))) yr <- c(0,1)  # fallback to avoid Inf/NA crash
+    if (any(!is.finite(yr))) yr <- c(0,1)
     p +
       theme(legend.position = "none",
             axis.title.x = element_blank(),
@@ -910,9 +832,7 @@ generate_manuscript_figures <- function(
   ggsave(f_fig3, figure3, width = 14, height = 10, dpi = 600)
   
   
-  # ------------ FIGURE 4: performance difference box + perm histograms
-  
-  # Collect raw metric vectors
+  # FIGURE 4
   get_vec <- function(what, model) .get_metric_vec(survival_model_results_main, model, what)
   df_cindex <- rbind(
     data.frame(model="Clinical",  value=get_vec("c_index","clinical")),
@@ -925,16 +845,13 @@ generate_manuscript_figures <- function(
     data.frame(model="Combined",  value=get_vec("crps","combined"))
   )
 
-  # ensure consistent order
   lvl <- c("Clinical","Proteomic","Combined")
   df_cindex$model <- factor(df_cindex$model, levels = lvl)
   df_crps$model   <- factor(df_crps$model,   levels = lvl)
   
-  # add split ids so rows align across models
   df_cindex$split_id <- ave(df_cindex$value, df_cindex$model, FUN = seq_along)
   df_crps$split_id   <- ave(df_crps$value,   df_crps$model,   FUN = seq_along)
   
-  # pull aligned vectors by split_id
   c_clin <- df_cindex$value[df_cindex$model == "Clinical"  ][order(df_cindex$split_id[df_cindex$model == "Clinical"  ])]
   c_prot <- df_cindex$value[df_cindex$model == "Proteomic" ][order(df_cindex$split_id[df_cindex$model == "Proteomic" ])]
   c_comb <- df_cindex$value[df_cindex$model == "Combined"  ][order(df_cindex$split_id[df_cindex$model == "Combined"  ])]
@@ -943,7 +860,6 @@ generate_manuscript_figures <- function(
   r_prot <- df_crps$value[df_crps$model == "Proteomic" ][order(df_crps$split_id[df_crps$model == "Proteomic" ])]
   r_comb <- df_crps$value[df_crps$model == "Combined"  ][order(df_crps$split_id[df_crps$model == "Combined"  ])]
   
-  # build long delta frames
   comparisons <- c("Combined - Clinical","Proteomic - Clinical","Combined - Proteomic")
 
   pal <- c(
@@ -966,7 +882,6 @@ generate_manuscript_figures <- function(
                    r_comb - r_prot)
   )
   
-  # permutation p-value
   star  <- function(p) if (p < 1e-3) "***" else if (p < 1e-2) "**" else if (p < 5e-2) "*" else "n.s."
   pvals <- permutation_results$p.value
   stars_c <- data.frame(
@@ -993,7 +908,6 @@ generate_manuscript_figures <- function(
       axis.ticks.x = element_blank()
     )
   
-  # CRPS
   stars_r <- data.frame(
     comparison = factor(comparisons, levels = comparisons),
     label      = c(star(pvals["comb_clin_crps"]),
@@ -1023,14 +937,11 @@ generate_manuscript_figures <- function(
       axis.text.x  = element_text(angle = 0, hjust = 0.5, size = FS - 2)
     )
   
-  # Null histograms
   make_perm_hist <- function(null_vec, obs_val, p_val, label_txt, accent_col){
-    # center the nulls and the observed by the same mean
     mu <- mean(null_vec, na.rm = TRUE)
     df <- data.frame(diff = null_vec - mu)
     obs_centered <- obs_val - mu
     
-    # formatting
     fmt_delta <- function(x) sprintf("%.3f", x)
     fmt_p_plotmath <- function(p){
       if (is.na(p)) return("paste('p = NA')")
@@ -1114,13 +1025,12 @@ generate_manuscript_figures <- function(
   f_fig4 <- file.path(out_dir, "Figure4.pdf")
   ggsave(f_fig4, fig4, width = 11, height = 8, dpi = 600)
   
-  # Return file vector
   out_files <- c(f_fig2, f_fig3, f_fig4)
   out_files[!is.na(out_files) & file.exists(out_files)]
 }
 
 
-# Manuscript tables
+# manuscript tables
 generate_manuscript_tables <- function(
     de_results_list,
     survival_model_results_main,
@@ -1138,7 +1048,7 @@ generate_manuscript_tables <- function(
   ensure_dir <- function(p) { dir.create(p, recursive = TRUE, showWarnings = FALSE); p }
   ensure_dir(out_dir)
   
-  # STRING mapping
+  # string mapper
   strmap <- tryCatch(read.csv(string_mapping_file), error = function(e) NULL)
   relabel <- function(x){
     if (is.null(strmap)) return(x)
@@ -1146,7 +1056,7 @@ generate_manuscript_tables <- function(
     ifelse(is.na(idx), x, strmap$string_name[idx])
   }
   
-  # ------------------- Table 1: DE
+  # table 1
   de_tab <- de_results_list$de_creat_prot
 
   sig_rows <- if ("significance" %in% names(de_tab)) {
@@ -1199,7 +1109,7 @@ generate_manuscript_tables <- function(
   f_de <- file.path(out_dir, "de_table.docx")
   gtsave(de_tbl, f_de)
   
-  # ------------------- Table 2: Model performance
+  # table 2
   fmt_ci <- function(x) sprintf("%.3f", x)
   ci_str <- function(v) {
     v <- as.numeric(v)
@@ -1219,7 +1129,6 @@ generate_manuscript_tables <- function(
     check.names = FALSE
   )
   
-  # permutation p-values footnotes
   pval <- permutation_results$p.value
   fmt_p <- function(p){
     if (is.na(p)) return("")
@@ -1248,10 +1157,9 @@ generate_manuscript_tables <- function(
   f_perf <- file.path(out_dir, "model_performance.docx")
   gtsave(perf_tbl, f_perf)
   
-  # ------------------- Table 3: Baseline characteristics
+  # table 3
   clin <- clinical_data_processed
   
-  # declare variables
   categoricals <- c("status","donor_type","sex","batch","immunosuppressives","vitamin_d",
                     "calcium_antagonists","betablockers","ace_inhibitors","arb","alpha_blockers",
                     "loop_diuretics","thiazide_diuretics","potassium_sparing_diuretics",
@@ -1260,18 +1168,16 @@ generate_manuscript_tables <- function(
                     "calcium_regulators","epo","benzodiazepine","antibiotics")
   categoricals <- intersect(categoricals, names(clin))
   
-  # Convert time variables days to years
   clin$time_to_visit_years <- round(clin$time_to_visit_days/364, 2)
   clin$time_to_event_years <- round(clin$time_to_event_days/364, 2)
   
   clin <- subset(clin, select = -c(time_to_visit_days, time_to_event_days))
   clin <- clin[, c(ncol(clin), ncol(clin)-1, 3:ncol(clin)-2)]
   
-  # numeric normal vars
   numeric_normal <- intersect(c("age","bmi","eGFR_creat","eGFR_cys","total_protein"), names(clin))
   
   vars_all <- setdiff(names(clin), c("ID","id","visit_date","tx_date"))
-  vars_all <- setdiff(vars_all, "status")  # status used as strata
+  vars_all <- setdiff(vars_all, "status")
   for (v in categoricals) clin[[v]] <- as.factor(clin[[v]])
   
   # pretty labels
@@ -1302,7 +1208,7 @@ generate_manuscript_tables <- function(
               quote = FALSE, noSpaces = TRUE, printToggle = FALSE,
               varLabels = TRUE, nonnormal = setdiff(vars_all, c(categoricals, numeric_normal)))
   
-  # gt formatting
+  # gt
   total_n     <- nrow(clin)
   no_fail_n   <- sum(clin$status == 0, na.rm = TRUE)
   fail_n      <- sum(clin$status == 1, na.rm = TRUE)
@@ -1341,7 +1247,7 @@ generate_manuscript_tables <- function(
   f_base <- file.path(out_dir, "baseline_characteristics.docx")
   gtsave(base_tbl, f_base)
   
-  # ------------------- Table 4: Top Boruta features
+  # table 4
   boruta_freq <- boruta_analysis_results$frequency_table
   boruta_freq$protein <- relabel(boruta_freq$protein)
   top_features <- boruta_freq %>%
@@ -1363,6 +1269,5 @@ generate_manuscript_tables <- function(
   f_bor <- file.path(out_dir, "top_boruta_features.docx")
   gtsave(top_features, f_bor)
   
-  # return paths for targets
   c(f_de, f_perf, f_base, f_bor)
 }

@@ -1,18 +1,4 @@
-#' Minimal lineage DAG for targets pipeline
-#'
-#' This function creates a minimal lineage directed acyclic graph (DAG) around specified
-#' sink targets, optionally including source nodes and import functions. The function
-#' returns an interactive visNetwork visualization of the dependency graph.
-#'
-#' @param sinks Character vector of target names to be treated as sinks (end points)
-#' @param sources Character vector of source node names to anchor the left side of the graph.
-#'   If NULL (default), all ancestors of sinks are included.
-#' @param include_imports Logical. If TRUE (default), include functions and other imports in the graph.
-#' @param imports_order Integer. The order/depth of imports to include (default: 1).
-#' @param reduce_transitive Logical. If TRUE (default), remove edges implied by longer paths
-#'   to simplify the visualization.
-#'
-#' @return A visNetwork object representing the minimal lineage DAG.
+# minimal lineage DAG
 minimal_lineage <- function(
     sinks,
     sources = NULL,
@@ -38,11 +24,11 @@ minimal_lineage <- function(
   
   g <- igraph::graph_from_data_frame(edges, directed = TRUE, vertices = nodes)
   
-  # Only ancestors of the sink(s) + the sink(s)
+  # ancestors of the sink(s) + the sink(s)
   anc <- unique(unlist(igraph::subcomponent(g, sinks, mode = "in")))
   keep <- unique(c(sinks, V(g)$name[anc]))
 
-  # Only keep nodes that lie on the path
+  # only nodes on path
   if (!is.null(sources)) {
     src <- intersect(sources, V(g)$name)
     if (length(src)) {
@@ -53,7 +39,6 @@ minimal_lineage <- function(
     }
   }
   
-  # Pull functions
   if (include_imports) {
     vids_keep   <- igraph::V(g)[name %in% keep]
     parent_vids <- unique(unlist(igraph::neighborhood(g, order = imports_order,
@@ -63,7 +48,7 @@ minimal_lineage <- function(
   
   g_sub <- igraph::induced_subgraph(g, vids = keep)
   
-  # Transitive reduction
+  # transitive reduction
   if (reduce_transitive) {
     drop <- which(sapply(igraph::E(g_sub), function(e){
       uv <- igraph::ends(g_sub, e)
@@ -78,7 +63,6 @@ minimal_lineage <- function(
     nodes = nodes %>% filter(name %in% igraph::V(g_sub)$name),
     edges = igraph::as_data_frame(g_sub, what = "edges")
   )
-  
   # nodes
   nodes_vn <- as.data.frame(line$nodes, stringsAsFactors = FALSE)
   nodes_vn$id    <- nodes_vn$name
@@ -95,12 +79,11 @@ minimal_lineage <- function(
     "<br>bytes: ", format(bytes, big.mark = ",")
   )
   
-  # Columns for visNetwork
+  # cols for visnet
   nodes_vn <- nodes_vn[, c("id", "label", "group", "title")]
   
   # edges
   edges_vn <- as.data.frame(line$edges, stringsAsFactors = FALSE)
-  # ensure character ids
   edges_vn$from <- as.character(edges_vn$from)
   edges_vn$to   <- as.character(edges_vn$to)
   
@@ -113,27 +96,18 @@ minimal_lineage <- function(
   vn
 }
 
-#' Helper function for safe extraction
+# helper for safe extraction
 `%||%` <- function(x, default) {
   if (is.null(x) || length(x) == 0 || is.na(x)) default else x
 }
 
-#' Ensure parent directory exists for a file path
+# ensure parent dir for a file path
 ensure_parent_dir <- function(path) {
   dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
   invisible(path)
 }
 
-#' Compute model performance metrics for survival models
-#' 
-#' Calculates concordance index and out-of-bag error rate for Random Survival Forest models.
-#' 
-#' @param rfsrc_model Random Survival Forest model object from randomForestSRC
-#' @param data Data frame containing time and status variables
-#' @param time_col Name of the time column (default: "time")
-#' @param status_col Name of the status column (default: "status")
-#' 
-#' @return Named list with concordance index and out-of-bag error rate
+# compute model performance
 get_performance_metric <- function(rfsrc_model, data, time_col = "time", status_col = "status") {
   
   if (missing(rfsrc_model) || missing(data)) {
@@ -156,7 +130,7 @@ get_performance_metric <- function(rfsrc_model, data, time_col = "time", status_
   
   preds <- rfsrc_model$predicted.oob
   
-  # Calculate concordance index
+  # compute c-index
   cindex_val <- tryCatch({
     1 - randomForestSRC::get.cindex(data[[time_col]], data[[status_col]], preds)
   }, error = function(e) {
@@ -164,7 +138,7 @@ get_performance_metric <- function(rfsrc_model, data, time_col = "time", status_
     NA
   })
   
-  # Get out-of-bag error
+  # get out-of-bag error
   err_rate <- if (!is.null(rfsrc_model$err.rate) && !is.null(rfsrc_model$ntree)) {
     rfsrc_model$err.rate[rfsrc_model$ntree]
   } else {
@@ -177,13 +151,7 @@ get_performance_metric <- function(rfsrc_model, data, time_col = "time", status_
   ))
 }
 
-#' Collect metric vectors across replicates
-#'
-#' @param results_list List of replicated result objects.
-#' @param model Character string specifying the model name ("clinical", "proteomic", or "combined").
-#' @param what Character string indicating which metric to extract ("c_index" or "crps").
-#'
-#' @return Numeric vector of the requested metric values across bootstrap replicates.
+# collect metric vectors
 .get_metric_vec <- function(results_list, model, what = c("c_index","crps")) {
   what <- match.arg(what)
   vals <- lapply(results_list, function(r) {
@@ -196,11 +164,7 @@ get_performance_metric <- function(rfsrc_model, data, time_col = "time", status_
   v[is.finite(v)]
 }
 
-#' Summarise bootstrap confidence intervals for all models
-#'
-#' @param results_list List of bootstrap results
-#' @param probs Numeric vector of quantile probabilities (default: c(0.025, 0.5, 0.975))
-#' @return Data frame summarising median, lower, and upper quantiles for each model and metric
+# summarise CIs
 summarise_bootstrap_CI <- function(results_list, probs = c(0.025, 0.5, 0.975)) {
   if (missing(results_list) || length(results_list) == 0) {
     stop("results_list is required and cannot be empty")
@@ -230,11 +194,7 @@ summarise_bootstrap_CI <- function(results_list, probs = c(0.025, 0.5, 0.975)) {
   do.call(rbind, rows)
 }
 
-#' Stratified replicates indices
-#' @param y Response variable
-#' @param seed Random seed for reproducibility
-#' @param p Proportion of data to use for training
-#' @return List with training and testing indices
+# stratified replicates indices
 stratified_bootstrap_indices <- function(y, seed = NULL, p = 0.8) {
   if (missing(y)) {
     stop("Argument 'y' is required")
@@ -266,14 +226,7 @@ stratified_bootstrap_indices <- function(y, seed = NULL, p = 0.8) {
   ))
 }
 
-#' Calculate eGFR based on serum creatinine (CKD-EPI 2021 equation)
-#'
-#' @param creatinine Numeric vector of serum creatinine values
-#' @param age Numeric vector of ages in years
-#' @param sex Character vector with values "female" or "male"
-#' 
-#' @return Numeric vector of eGFR values in mL/min/1.73m^2
-#' @references \url{https://www.mdcalc.com/calc/3939/ckd-epi-equations-glomerular-filtration-rate-gfr}
+# copmute egfr creat (CKD-EPI 2021)
 eGFR_creatinine <- function(creatinine, age, sex) {
   if (missing(creatinine) || missing(age) || missing(sex)) {
     stop("All arguments (creatinine, age, sex) are required")
@@ -297,7 +250,6 @@ eGFR_creatinine <- function(creatinine, age, sex) {
     stop("sex must be 'female' or 'male'")
   }
   
-  # Convert creatinine from µmol/L to mg/dL
   creatinine_mg_dl <- creatinine / 88.4
   
 
@@ -314,14 +266,7 @@ eGFR_creatinine <- function(creatinine, age, sex) {
   return(eGFR)
 }
 
-#' Calculate eGFR based on serum cystatin C (CKD-EPI 2012 equation)
-#'
-#' @param cystatin_c Numeric vector of serum cystatin C values in mg/L
-#' @param age Numeric vector of ages in years
-#' @param sex Character vector with values "female" or "male"
-#'
-#' @return Numeric vector of eGFR values in mL/min/1.73m^2
-#' @references \url{https://www.mdcalc.com/calc/3939/ckd-epi-equations-glomerular-filtration-rate-gfr}
+# copmute egfr cysc (CKD-EPI 2012)
 eGFR_cystatin_c <- function(cystatin_c, age, sex) {
   if (missing(cystatin_c) || missing(age) || missing(sex)) {
     stop("All arguments (cystatin_c, age, sex) are required")
@@ -355,20 +300,7 @@ eGFR_cystatin_c <- function(cystatin_c, age, sex) {
   return(eGFR)
 }
 
-#' Run differential expression analysis using limma
-#' 
-#' Performs differential expression analysis using the limma package and 
-#' generates results tables.
-#' 
-#' @param proteins_data Numeric matrix or data frame of protein expression data
-#' @param design Design matrix for the linear model
-#' @param correction_type Character string identifier for the analysis type
-#' @param contrast_names Named vector with contrast specification (default: c(treatment = "variableGraft_Failure", control = "variableControl"))
-#' @param output_dir Directory path for saving results (default: "results")
-#' @param p_threshold P-value threshold for significance (default: 0.05)
-#' @param fc_threshold Log2 fold-change threshold for significance (default: log2(1.5))
-#'
-#' @return Data frame containing differential expression results
+# run DE using limma
 run_limma_analysis <- function(proteins_data, 
                                design, 
                                correction_type,
@@ -381,7 +313,7 @@ run_limma_analysis <- function(proteins_data,
     stop("proteins_data, design, and correction_type are required arguments")
   }
   
-  # Validate contrast names exist in design matrix
+  # validate design matrix
   if (!all(contrast_names %in% colnames(design))) {
     missing_contrasts <- setdiff(contrast_names, colnames(design))
     stop("Contrast columns not found in design matrix: ", paste(missing_contrasts, collapse = ", "))
@@ -399,10 +331,10 @@ run_limma_analysis <- function(proteins_data,
     library(ggrepel)
   })
   
-  # Fit linear model
+  # fit
   fit <- lmFit(proteins_data, design)
   
-  # Create contrast matrix with provided names
+  # contrast matrix
   contrast_formula <- paste0(contrast_names["treatment"], " - ", contrast_names["control"])
   contrast_matrix <- makeContrasts(
     contrasts = contrast_formula, 
@@ -410,11 +342,11 @@ run_limma_analysis <- function(proteins_data,
   )
   colnames(contrast_matrix) <- "kidney"
   
-  # Fit contrasts and apply empirical Bayes
+  # fit + empirical Bayes
   fit <- contrasts.fit(fit, contrast_matrix)
   fit <- eBayes(fit, robust = FALSE)
   
-  # Extract results
+  # extract results
   de_results <- topTable(
     fit, 
     adjust = "fdr", 
@@ -425,11 +357,11 @@ run_limma_analysis <- function(proteins_data,
   )
   de_results <- as.data.frame(de_results)
   
-  # Add gene symbols
+  # gene symbols
   de_results$hgnc_symbol <- rownames(de_results)
   rownames(de_results) <- seq_len(nrow(de_results))
   
-  # Classify significance
+  # assign significance
   de_results$significance <- ifelse(
     de_results$adj.P.Val < p_threshold & de_results$logFC < -fc_threshold, 
     "Decreased",
@@ -443,17 +375,10 @@ run_limma_analysis <- function(proteins_data,
   return(de_results)
 }
 
-#' Create volcano plot for differential expression results
-#' 
-#' @param de_results Data frame from run_limma_analysis
-#' @param correction_type Character string for plot title
-#' @param p_threshold P-value threshold for significance lines
-#' @param fc_threshold Log2 fold-change threshold for significance lines
-#' 
-#' @return ggplot object
+# volcano plot
 create_volcano_plot <- function(de_results, correction_type, p_threshold, fc_threshold) {
   
-  # Create the base plot
+  # base
   p <- ggplot(de_results, aes(x = logFC, y = -log10(adj.P.Val), 
                               color = significance, label = hgnc_symbol)) +
     geom_point(size = 4, alpha = 0.7) +
@@ -475,34 +400,13 @@ create_volcano_plot <- function(de_results, correction_type, p_threshold, fc_thr
       x = "Log Fold Change",
       y = "-Log10 Adjusted P-Value"
     ) +
-    # theme_minimal() +
-    # theme(
-    #   plot.title = element_text(hjust = 0.5, size = 14, face = "bold"),
-    #   axis.title = element_text(size = 12),
-    #   legend.position = "bottom"
-    # ) +
     coord_cartesian(xlim = c(-2.5, 2.5))
   
   return(p)
 }
 
 
-#' Boruta feature selection with replicated subsampling
-#' 
-#' Performs feature selection using the Boruta algorithm with replicated 
-#' subsamples to identify consistently important features.
-#' 
-#' @param proteins_data Numeric matrix or data frame of protein expression data
-#' @param time_var Numeric vector of survival times
-#' @param event_status Numeric vector of event indicators (0/1 or FALSE/TRUE)
-#' @param n_bootstrap Number of bootstrap iterations (default: 100)
-#' @param knn_k Number of neighbors for KNN imputation (default: 5)
-#' @param boruta_max_runs Maximum number of Boruta iterations (default: 500)
-#' @param seed Base seed for reproducibility (default: NULL)
-#' @param workers Number of workers (default: 1)
-#' @param verbose Print progress (default: TRUE)
-#' 
-#' @return List containing feature counts, selected features per iteration, and train/test indices
+# boruta fs with replicated subsampling
 boruta_feature_selection <- function(proteins_data,
                                      time_var,
                                      event_status,
@@ -513,7 +417,6 @@ boruta_feature_selection <- function(proteins_data,
                                      workers = 1,
                                      verbose = TRUE) {
   
-  # Guarding against negative/0 workers count
   workers <- max(1, workers) 
   
   if (missing(proteins_data) || missing(time_var) || missing(event_status)) {
@@ -537,7 +440,7 @@ boruta_feature_selection <- function(proteins_data,
     library(future.apply)
   })
   
-  # Set parallel backend using workers, managed by crew
+  # parallel backend (crew)
   future::plan(future::multisession, workers = workers)
   on.exit(future::plan(future::sequential))
   
@@ -603,12 +506,12 @@ boruta_feature_selection <- function(proteins_data,
   
   results_list <- run(seq_len(n_bootstrap))
   
-  # Extract results
+  # extract results
   selected_features <- lapply(results_list, `[[`, "selected_attrs")
   train_indices     <- lapply(results_list, `[[`, "train_idx")
   test_indices      <- lapply(results_list, `[[`, "test_idx")
   
-  # Calculate feature frequency
+  # feature selection freq
   all_selected <- unlist(selected_features)
   all_selected <- all_selected[!all_selected %in% c("time", "status")]
   feature_counts <- table(all_selected)
@@ -627,24 +530,7 @@ boruta_feature_selection <- function(proteins_data,
 }
 
 
-#' Forward selection for survival models
-#' 
-#' Performs forward feature selection for survival models using Random Survival Forest,
-#' starting with clinical variables and adding proteomic features that improve performance.
-#' 
-#' @param train_data Data frame with training data including time, status, and features
-#' @param test_data Data frame with test data (retained for compatibility, not used)
-#' @param time_col Name of the time column (default: "time")
-#' @param status_col Name of the status column (default: "status")
-#' @param clinical_vars Character vector of clinical variable names
-#' @param all_proteins Character vector of all available protein feature names
-#' @param metric Performance metric to optimize ("oob_error" or "cindex", default: "oob_error")
-#' @param threshold Minimum improvement threshold to add a feature (default: 0.001)
-#' @param max_proteins Maximum number of proteins to select (default: 50)
-#' @param n_trees Number of trees for Random Survival Forest (default: 200)
-#' @param verbose Print progress (default: TRUE)
-#' 
-#' @return Named list with final model, selected proteins, and final performance
+# forward selection
 forward_selection <- function(train_data,
                               test_data = NULL,
                               time_col = "time",
@@ -679,7 +565,7 @@ forward_selection <- function(train_data,
     stop("randomForestSRC package is required")
   }
   
-  # Initialize
+  # init
   selected_proteins <- character(0)
   candidate_proteins <- intersect(all_proteins, names(train_data))
   improvement <- TRUE
@@ -688,7 +574,7 @@ forward_selection <- function(train_data,
     message("Starting forward selection with ", length(candidate_proteins), " candidate proteins")
   }
   
-  # Fit base model with clinical variables only
+  # fit base model with clinical data
   current_formula <- as.formula(
     paste0("Surv(", time_col, ", ", status_col, ") ~ ",
            paste(clinical_vars, collapse = " + "))
@@ -706,7 +592,7 @@ forward_selection <- function(train_data,
     message("Base model performance (", metric, "): ", round(current_performance, 4))
   }
   
-  # Iteratively add candidate proteins
+  # iteratively prot selection
   iteration <- 0
   while (improvement && length(candidate_proteins) > 0 && length(selected_proteins) < max_proteins) {
     iteration <- iteration + 1
@@ -737,7 +623,7 @@ forward_selection <- function(train_data,
       
       test_performance <- get_performance_metric(test_model, train_data)[[metric]]
       
-      # Check for improvement
+      # improvement?
       improved <- if (metric == "oob_error") {
         test_performance < (best_performance - threshold)
       } else {
@@ -750,7 +636,7 @@ forward_selection <- function(train_data,
       }
     }
     
-    # Update if we found an improving feature
+    # update if improvement
     if (!is.null(best_feature)) {
       if (verbose) {
         message("Adding feature: ", best_feature, 
@@ -764,7 +650,7 @@ forward_selection <- function(train_data,
     }
   }
   
-  # Fit final model
+  # fit
   final_formula <- as.formula(
     paste0("Surv(", time_col, ", ", status_col, ") ~ ",
            paste(c(clinical_vars, selected_proteins), collapse = " + "))
@@ -783,17 +669,7 @@ forward_selection <- function(train_data,
   ))
 }
 
-#' Prepare imputed data for survival analysis
-#' 
-#' @param sample_data Data frame with raw data
-#' @param proteomic_signature Character vector of protein names
-#' @param clinical_parameters Character vector of clinical variable names
-#' @param time_var Name of time variable
-#' @param status_var Name of status variable
-#' @param knn_k Number of neighbors for KNN imputation
-#' @param verbose Logical for messages
-#' 
-#' @return Data frame with imputed data or NULL if failed
+# prepare impute
 prepare_imputed_data <- function(sample_data, proteomic_signature, clinical_parameters,
                                  time_var, status_var, knn_k, verbose) {
   
@@ -801,7 +677,6 @@ prepare_imputed_data <- function(sample_data, proteomic_signature, clinical_para
     message("  Performing KNN imputation...")
   }
   
-  # Extract protein data for imputation
   protein_data <- sample_data[, proteomic_signature, drop = FALSE]
   
 
@@ -816,7 +691,6 @@ prepare_imputed_data <- function(sample_data, proteomic_signature, clinical_para
     return(NULL)
   }
   
-  # Combine with time, status, and clinical variables
   combined_data <- data.frame(
     time = sample_data[[time_var]],
     status = sample_data[[status_var]],
@@ -827,25 +701,13 @@ prepare_imputed_data <- function(sample_data, proteomic_signature, clinical_para
   return(combined_data)
 }
 
-#' Fit Random Survival Forest models
-#' 
-#' @param train_data Training data frame
-#' @param rfsrc_formulas List of formulas for different model types
-#' @param clinical_parameters Clinical variable names
-#' @param proteomic_signature Protein variable names
-#' @param n_trees Number of trees
-#' @param threshold Forward selection threshold
-#' @param max_proteins Maximum proteins for forward selection
-#' @param verbose Logical for messages
-#' @param seed Random seed for reproducibility (default: 42)
-#' 
-#' @return List of fitted models or NULL if failed
+# fit RSF models
 fit_rsf_models <- function(train_data, rfsrc_formulas, clinical_parameters,
                            proteomic_signature, n_trees, threshold, max_proteins, verbose, seed = 42) {
   
   models <- list()
   
-  # Fit clinical-only model
+  # clinical-only
   if (verbose) message("  Fitting clinical-only model...")
   models$clinical <- tryCatch({
     randomForestSRC::rfsrc(rfsrc_formulas$clinical, data = train_data, ntree = n_trees, membership = TRUE, seed = seed)
@@ -854,7 +716,7 @@ fit_rsf_models <- function(train_data, rfsrc_formulas, clinical_parameters,
     return(NULL)
   })
   
-  # Fit proteomics-only model
+  # proteomics-only
   if (verbose) message("  Fitting proteomics-only model...")
   models$proteomic <- tryCatch({
     randomForestSRC::rfsrc(rfsrc_formulas$proteomic, data = train_data, ntree = n_trees, membership = TRUE, seed = seed)
@@ -863,7 +725,7 @@ fit_rsf_models <- function(train_data, rfsrc_formulas, clinical_parameters,
     return(NULL)
   })
   
-  # Fit combined model
+  # combined
   if (verbose) message("  Fitting combined model...")
   models$combined <- tryCatch({
     randomForestSRC::rfsrc(rfsrc_formulas$combined, data = train_data, ntree = n_trees, membership = TRUE, seed = seed)
@@ -872,7 +734,7 @@ fit_rsf_models <- function(train_data, rfsrc_formulas, clinical_parameters,
     return(NULL)
   })
   
-  # Perform forward selection
+  # start forward selection
   if (verbose) message("  Performing forward selection...")
   forward_result <- tryCatch({
     forward_selection(
@@ -907,35 +769,26 @@ fit_rsf_models <- function(train_data, rfsrc_formulas, clinical_parameters,
   return(models)
 }
 
-#' Evaluate model performance on train and test data
-#' 
-#' @param models List of fitted models
-#' @param train_data Training data
-#' @param test_data Test data
-#' @param verbose Logical for messages
-#' 
-#' @return List of performance metrics
+# evaluate performance on both sets
 evaluate_model_performance <- function(models, train_data, test_data, verbose) {
   
   if (verbose) message("  Evaluating model performance...")
   
-  # Initialize
   results <- list()
   
-  # Model names to evaluate
+  # models
   model_names <- c("clinical", "proteomic", "combined", "forward")
   
   for (model_name in model_names) {
     model <- models[[model_name]]
     
     if (is.null(model)) {
-      # Create empty results for missing models
       results[[paste0(model_name, "_train_metrics")]] <- list(c_index = NA, brier = list(crps.std = NA))
       results[[paste0(model_name, "_test_metrics")]] <- list(c_index = NA, brier = list(crps.std = NA))
       next
     }
     
-    # Training predictions
+    # train preds
     train_preds <- tryCatch({
       predict(model)$predicted
     }, error = function(e) {
@@ -943,7 +796,7 @@ evaluate_model_performance <- function(models, train_data, test_data, verbose) {
       return(NULL)
     })
     
-    # Test predictions
+    # test preds
     test_preds <- tryCatch({
       predict(model, newdata = test_data)$predicted
     }, error = function(e) {
@@ -951,7 +804,7 @@ evaluate_model_performance <- function(models, train_data, test_data, verbose) {
       return(NULL)
     })
     
-    # Calculate training metrics
+    # train
     if (!is.null(train_preds)) {
       train_cindex <- tryCatch({
         1 - randomForestSRC::get.cindex(train_data$time, train_data$status, train_preds)
@@ -969,7 +822,7 @@ evaluate_model_performance <- function(models, train_data, test_data, verbose) {
       results[[paste0(model_name, "_train_metrics")]] <- list(c_index = NA, brier = list(crps.std = NA))
     }
     
-    # Calculate test metrics
+    # test
     if (!is.null(test_preds)) {
       test_cindex <- tryCatch({
         1 - randomForestSRC::get.cindex(test_data$time, test_data$status, test_preds)
@@ -989,7 +842,7 @@ evaluate_model_performance <- function(models, train_data, test_data, verbose) {
     }
   }
   
-  # Add forward selection info
+  # forward selection
   if (!is.null(models$forward_selected_proteins)) {
     results$forward_selected_proteins <- models$forward_selected_proteins
   } else {
@@ -999,22 +852,7 @@ evaluate_model_performance <- function(models, train_data, test_data, verbose) {
   return(results)
 }
 
-#' Run Random Survival Forest models with bootstrap validation
-#' 
-#' High-level wrapper function to run RSF models with different feature sets
-#' 
-#' @param data Complete dataset
-#' @param clinical_vars Character vector of clinical variable names
-#' @param proteomic_signature Character vector of protein feature names
-#' @param boruta_selection_results Results from boruta_feature_selection
-#' @param n_trees Number of trees for RSF (default: 200)
-#' @param threshold Forward selection threshold (default: 0.001)
-#' @param max_proteins Maximum proteins for forward selection (default: 50)
-#' @param seed Random seed (default: 123)
-#' @param workers Number of workers (default: 1)
-#' @param verbose Print progress (default: TRUE)
-#' 
-#' @return List of bootstrap validation results
+# run RSF with bootstrap validation
 run_rsf_models <- function(data,
                            clinical_vars,
                            proteomic_signature,
@@ -1030,11 +868,9 @@ run_rsf_models <- function(data,
       missing(boruta_selection_results)) {
     stop("All main arguments are required")
   }
-  
-  # Guarding against negative/0 workers count
+
   workers <- max(1, workers) 
-  
-  # seed
+
   set.seed(seed)
   
   if (verbose) {
@@ -1055,7 +891,6 @@ run_rsf_models <- function(data,
     library(impute)
   })
   
-  # Prepare formulas
   rfsrc_formulas <- list(
     clinical = as.formula(paste0("Surv(time, status) ~ ",
                                  paste(clinical_vars, collapse = " + "))),
@@ -1069,25 +904,25 @@ run_rsf_models <- function(data,
   
   split_seeds <- seed + 1:n_iterations
   
-  # Set parallel backend using workers, managed by crew
+  # parallel backend (crew)
   future::plan(future::multisession, workers = workers)
   on.exit(future::plan(future::sequential))
   
-  # Define parallel processing function
+  # parallel function
   run_parallel_bootstrap <- function() {
     future.apply::future_lapply(
       seq_len(n_iterations),
       function(i) {
         set.seed(split_seeds[i])
         
-        # Get train/test splits
+        # train/test splits
         train_idx <- boruta_selection_results$train_indices[[i]]
         test_idx <- setdiff(seq_len(nrow(data)), train_idx)
         
         boot_sample <- data[train_idx, ]
         oob_sample <- data[test_idx, ]
         
-        # Perform KNN imputation separately for train and test
+        # knn imputation separate
         train_data <- prepare_imputed_data(boot_sample, proteomic_signature, 
                                            clinical_vars, "time", "status", 
                                            5, FALSE)
@@ -1095,15 +930,15 @@ run_rsf_models <- function(data,
                                           clinical_vars, "time", "status", 
                                           5, FALSE)
         
-        # Fit models
+        # fit
         models <- fit_rsf_models(train_data, rfsrc_formulas, clinical_vars, 
                                  proteomic_signature, n_trees, threshold, max_proteins, 
                                  FALSE)
 
-        # Evaluate performance
+        # performance
         performance_results <- evaluate_model_performance(models, train_data, test_data, FALSE)
         
-        # Store results
+        # store
         result <- performance_results
         result$models <- models
         
@@ -1114,25 +949,12 @@ run_rsf_models <- function(data,
     )
   }
   
-  # Run
+  # run
   results <- run_parallel_bootstrap()
   return(results)
 }
 
-#' Plot protein selection frequency from bootstrap results
-#' 
-#' Creates a horizontal bar plot showing how frequently proteins were selected
-#' across replicates.
-#' 
-#' @param selection_df Data frame with 'protein' and 'freq_selected' columns
-#' @param title Plot title
-#' @param n_bootstrap Total number of replicates
-#' @param max_proteins Maximum number of proteins to display (default: 40)
-#' @param plot_width Plot width in inches (default: 6)
-#' @param plot_height Plot height in inches (default: 8)
-#' 
-#' @return ggplot object (invisibly)
-#' @export
+# protein selection freq
 plot_selection_frequency <- function(selection_df, 
                                      title, 
                                      n_bootstrap,
@@ -1151,12 +973,11 @@ plot_selection_frequency <- function(selection_df,
   if (!requireNamespace("ggplot2", quietly = TRUE)) {
     stop("ggplot2 package is required")
   }
-  
-  # Limit number of proteins displayed
+
   n_display <- min(max_proteins, nrow(selection_df))
   plot_data <- selection_df[seq_len(n_display), ]
   
-  # Create plot
+  # plot
   p <- ggplot2::ggplot(plot_data, ggplot2::aes(x = reorder(protein, freq_selected), y = freq_selected)) +
     ggplot2::geom_bar(stat = "identity", fill = "steelblue", alpha = 0.8) +
     ggplot2::coord_flip() +
@@ -1175,20 +996,13 @@ plot_selection_frequency <- function(selection_df,
   return(p)
 }
 
-#' Extract and tabulate selected proteins from replicates
-#' 
-#' Processes replicated results to create a frequency table of selected proteins.
-#' 
-#' @param results_list List of replicate results with forward_selected_proteins
-#' 
-#' @return Data frame with protein names and selection frequencies, sorted by frequency
+# extract selected
 extract_selected_proteins <- function(results_list) {
   
   if (missing(results_list) || length(results_list) == 0) {
     stop("results_list is required and cannot be empty")
   }
   
-  # Extract all selected proteins
   selected_proteins <- unlist(lapply(results_list, function(result_item) {
     if (is.null(result_item$forward_selected_proteins)) {
       return(character(0))
@@ -1209,34 +1023,14 @@ extract_selected_proteins <- function(results_list) {
     stringsAsFactors = FALSE
   )
   
-  # Sort by frequency (descending)
+  # sort
   freq_df <- freq_df[order(freq_df$freq_selected, decreasing = TRUE), ]
   rownames(freq_df) <- NULL
   
   return(freq_df)
 }
 
-#' Perform permutation testing for survival model comparison using patient-level swapping
-#' 
-#' Executes permutation tests to determine statistical significance of differences 
-#' between survival model types (clinical, proteomic, combined) by swapping 
-#' predictions between model pairs at the patient level.
-#' 
-#' @param model_list List of fitted survival models from stratified resamples
-#' @param data_mat Data matrix with features, time, and status variables
-#' @param train_indices List of training set indices from stratified resamples
-#' @param time Numeric vector of survival times
-#' @param status Numeric vector of event status indicators (0/1)
-#' @param proteomic_signature Character vector of proteomic feature names
-#' @param clinical_parameters Character vector of clinical variable names
-#' @param B_perm Number of permutations to perform (default: 5000)
-#' @param seed Random seed for reproducibility (default: 1)
-#' @param na_mode Method for handling missing values, either "knn" or "impute" (default: "knn")
-#' 
-#' @return List containing:
-#'   \item{statistic}{Observed mean differences between model types}
-#'   \item{perm}{Matrix of permuted differences}
-#'   \item{p.value}{Empirical p-values for each comparison}
+# permutation patient-level
 run_permutation_tests <- function(model_list,
                                   data_mat,
                                   train_indices,
@@ -1248,8 +1042,7 @@ run_permutation_tests <- function(model_list,
                                   seed = 1,
                                   na_mode = c("knn", "impute")) {
   na_mode <- match.arg(na_mode)
-  
-  # seed
+
   if (!is.null(seed)) {
     set.seed(seed)
   }
@@ -1278,20 +1071,16 @@ run_permutation_tests <- function(model_list,
     randomForestSRC::get.brier.survival(pred_obj, cens.model = "km")$crps.std
   }
   
-  # wap rows of two predict.rfsrc objects in-place
   swap_rows <- function(A, B, idx) {
     if (!length(idx)) return(list(A = A, B = B))
-    # predicted
     tmp <- A$predicted[idx]
     A$predicted[idx] <- B$predicted[idx]
     B$predicted[idx] <- tmp
-    # survival
     if (!is.null(A$survival)) {
       tmpS <- A$survival[idx, , drop = FALSE]
       A$survival[idx, ] <- B$survival[idx, , drop = FALSE]
       B$survival[idx, ] <- tmpS
     }
-    # chf
     if (!is.null(A$chf)) {
       tmpC <- A$chf[idx, , drop = FALSE]
       A$chf[idx, ] <- B$chf[idx, , drop = FALSE]
@@ -1299,19 +1088,15 @@ run_permutation_tests <- function(model_list,
     }
     list(A = A, B = B)
   }
-  
-  # Object for collecting split-level deltas
   splits <- seq_along(train_indices)
   delta_mat <- matrix(NA_real_, nrow = length(splits), ncol = 6,
                       dimnames = list(NULL,
                                       c("prot_clin_cindex", "comb_clin_cindex", "comb_prot_cindex",
                                         "prot_clin_crps", "comb_clin_crps", "comb_prot_crps")))
   
-  
-  # Stashing per-split prediction objects for patient-level flips
   stored <- vector("list", length(splits))
   
-  # Compute observed differences in performance metrics
+  # observed
   for (s in splits) {
     train <- train_indices[[s]]
     test  <- setdiff(seq_len(nrow(data_mat)), train)
@@ -1320,7 +1105,6 @@ run_permutation_tests <- function(model_list,
     preds_prot <- get_preds(model_list[[s]]$proteomic, data_mat[test, , drop = FALSE])
     preds_comb <- get_preds(model_list[[s]]$combined , data_mat[test, , drop = FALSE])
     
-    # Storing obj for later use during permutation
     stored[[s]] <- list(
       test = test,
       prot = preds_prot,
@@ -1344,22 +1128,19 @@ run_permutation_tests <- function(model_list,
                         crps_comb - crps_prot)
   }
   
-  # Statistic = mean
+  # statistic = mean
   stat_obs <- colMeans(delta_mat, na.rm = TRUE)
   
-  # Re-set seed
   if (!is.null(seed)) {
     set.seed(seed)
   }
   
-  # Construct permutation distribution (under null --> obs pairs are exchangeable)
+  # perm distribution
   perm_stats <- replicate(B_perm, {
-    # accumulate split-wise deltas for this permutation
     acc <- numeric(6) 
     for (s in splits) {
       test <- stored[[s]]$test
-      
-      # One sign per patient, same signs are re-used across comparisons
+
       signs <- sample(c(-1, 1), length(test), replace = TRUE)
       idx_swap <- which(signs == -1)
       
@@ -1395,10 +1176,10 @@ run_permutation_tests <- function(model_list,
   
   p_vals <- (1 + rowSums(abs(perm_stats) >= abs(stat_obs))) / (ncol(perm_stats) + 1)
   
+  # print for inspection
   cat("\n================ PERMUTATION TEST RESULTS ================\n")
   cat("Based on", length(splits), "stratified resamples and", B_perm, "permutations\n\n")
   
-  # Format and print C-index results
   cat("C-INDEX COMPARISONS:\n")
   cat(sprintf("%-25s: %7.4f (p = %.4f)%s\n", 
               "Proteomic vs Clinical", 
@@ -1418,7 +1199,6 @@ run_permutation_tests <- function(model_list,
               p_vals["comb_prot_cindex"],
               ifelse(p_vals["comb_prot_cindex"] < 0.05, " *", "")))
   
-  # Format and print CRPS results
   cat("\nCRPS COMPARISONS:\n")
   cat(sprintf("%-25s: %7.4f (p = %.4f)%s\n", 
               "Proteomic vs Clinical", 
@@ -1449,16 +1229,7 @@ run_permutation_tests <- function(model_list,
        p.value   = p_vals)
 }
 
-#' Create null distribution plots
-#' 
-#' Generates histogram plots of null distributions from permutation testing.
-#' 
-#' @param perm_differences Vector of differences from permutation
-#' @param observed_difference Observed difference to mark with vertical line
-#' @param title Plot title
-#' @param fill_color Fill color for histogram bars
-#' 
-#' @return ggplot object
+# null distributions
 create_null_distribution_plot <- function(perm_differences, observed_difference, title, fill_color) {
   df <- data.frame(diff = perm_differences)
   p <- ggplot(df, aes(x = diff)) +
