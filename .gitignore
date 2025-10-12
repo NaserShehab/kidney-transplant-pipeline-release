@@ -1,0 +1,16 @@
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+*.Rproj
+.DS_Store
+_targets/
+results/
+data/*
+# docs/
+!data/README.md
+logs/
+tmp/
+cache/
+renv/library/
+renv/staging/
